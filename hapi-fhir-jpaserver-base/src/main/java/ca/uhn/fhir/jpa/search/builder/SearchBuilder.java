@@ -45,6 +45,7 @@ import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
 import ca.uhn.fhir.jpa.dao.data.IResourceTagDao;
 import ca.uhn.fhir.jpa.dao.search.ResourceNotFoundInIndexException;
 import ca.uhn.fhir.jpa.interceptor.JpaPreResourceAccessDetails;
+import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.cross.IResourceLookup;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
@@ -1539,25 +1540,27 @@ public class SearchBuilder implements ISearchBuilder<JpaPid> {
 	}
 
 	private List<ResourceHistoryTable> loadCurrentResourceVersions(List<JpaPid> theResourcePids) {
-		List<ResourceHistoryTable> resourceSearchViewList;
-
-		if (myPartitionSettings.isDatabasePartitionMode() && myDialectSvc.isMssql()) {
-			resourceSearchViewList = loadCurrentResourceVersionsForMsSqlDbpm(theResourcePids);
-		} else {
-			resourceSearchViewList =
-					myResourceHistoryTableDao.findCurrentVersionsByResourcePidsAndFetchResourceTable(theResourcePids);
+		if (myPartitionSettings.isDatabasePartitionMode() && usePartitionGroups(theResourcePids)) {
+			return loadCurrentResourceVersionsForMsSqlDbpm(theResourcePids);
 		}
-		return resourceSearchViewList;
+		return myResourceHistoryTableDao.findCurrentVersionsByResourcePidsAndFetchResourceTable(theResourcePids);
+	}
+
+	private boolean usePartitionGroups(List<JpaPid> thePids) {
+		if (myDialectSvc.isMssql()) {
+			return true;
+		}
+		// Some callers supply unqualified PIDs. Never infer their partition
+		// from another entry or from the request.
+		return myDialectSvc.getDriverType().orElse(null) == DriverTypeEnum.POSTGRES_9_4
+				&& thePids.stream().allMatch(pid -> NO_MORE.equals(pid) || pid.getPartitionId() != null);
 	}
 
 	/**
-	 * In Database Partition Mode, when loading resource bodies for most databases we issue
-	 * SQL like <code>WHERE (PARITION_ID,RES_ID) IN (1,2), (1,3)</code> but this syntax is
-	 * not supported by MSSQL / SQL Server. So for that specific platform, we rework the
-	 * call to issue SQL like <code>WHERE PARTITION = 1 AND RES_ID IN (2, 3)</code>.
-	 * We do this because the Hibernate MSSQL dialect turns the tuple-based IN clause into a
-	 * series of <code>(partition_id = ? and res_id = ?) OR (partition_id = ? and res_id = ?) OR ...</code>
-	 * and MSSQL seems to have a horribe time picking a good query plan for that style of query.
+	 * Use one predicate per partition with its own ID list. SQL Server does not
+	 * support row-value IN lists and PostgreSQL may expand them into thousands
+	 * of OR predicates. Preserve the current-version join and the exact set
+	 * of (partition, resource) pairs, including query padding.
 	 */
 	@VisibleForTesting
 	public List<ResourceHistoryTable> loadCurrentResourceVersionsForMsSqlDbpm(List<JpaPid> theResourcePids) {

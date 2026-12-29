@@ -5,11 +5,13 @@ import ca.uhn.fhir.jpa.api.config.JpaStorageSettings;
 import ca.uhn.fhir.jpa.api.dao.DaoRegistry;
 import ca.uhn.fhir.jpa.dao.IFulltextSearchSvc;
 import ca.uhn.fhir.jpa.dao.data.IResourceHistoryTableDao;
+import ca.uhn.fhir.jpa.migrate.DriverTypeEnum;
 import ca.uhn.fhir.jpa.model.config.PartitionSettings;
 import ca.uhn.fhir.jpa.model.dao.JpaPid;
 import ca.uhn.fhir.jpa.model.entity.ResourceHistoryTable;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader;
 import ca.uhn.fhir.jpa.search.BatchResourceLoader.ResourceLoadResult;
+import ca.uhn.fhir.jpa.util.DialectSvc;
 import ca.uhn.fhir.rest.api.server.RequestDetails;
 import ca.uhn.fhir.rest.api.server.SystemRequestDetails;
 import ca.uhn.fhir.rest.server.util.FhirContextSearchParamRegistry;
@@ -26,10 +28,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +44,9 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +57,9 @@ class SearchBuilderTest {
 
 	@Mock
 	private IResourceHistoryTableDao myResourceHistoryTableDao;
+
+	@Mock
+	private DialectSvc myDialectSvc;
 
 	@Spy
 	private FhirContext myFhirContext = ourCtx;
@@ -78,6 +88,47 @@ class SearchBuilderTest {
 	public void beforeEach() {
 		mySearchBuilder = new SearchBuilder("QuestionnaireResponse", QuestionnaireResponse.class, myFhirContext, myPartitionSettings, myDaoRegistry, mySearchParamRegistry, myStorageSettings, myResourceHistoryTableDao, myBatchResourceLoader);
 		when(myDaoRegistry.getRegisteredDaoTypes()).thenReturn(ourCtx.getResourceTypes());
+	}
+
+	@Test
+	void currentVersions_postgresGroupsPidsWithinTheirOwnPartition() {
+		myPartitionSettings.setDatabasePartitionMode(true);
+		when(myDialectSvc.getDriverType()).thenReturn(Optional.of(DriverTypeEnum.POSTGRES_9_4));
+		ReflectionTestUtils.setField(mySearchBuilder, "myDialectSvc", myDialectSvc);
+		SearchBuilder builder = spy(mySearchBuilder);
+		List<JpaPid> pids = List.of(JpaPid.fromId(11L, 2), JpaPid.fromId(12L, 2), JpaPid.fromId(11L, 3));
+		List<ResourceHistoryTable> expected = List.of(new ResourceHistoryTable());
+		doReturn(expected).when(builder).loadCurrentResourceVersionsForMsSqlDbpm(pids);
+
+		List<ResourceHistoryTable> actual = ReflectionTestUtils.invokeMethod(builder, "loadCurrentResourceVersions", pids);
+
+		assertThat(actual).isSameAs(expected);
+		verify(myResourceHistoryTableDao, never()).findCurrentVersionsByResourcePidsAndFetchResourceTable(any());
+		assertThat(SearchBuilder.splitPidListByPartitionId(pids).get(2)).containsExactly(11L, 12L);
+		assertThat(SearchBuilder.splitPidListByPartitionId(pids).get(3)).containsExactly(11L);
+	}
+
+	@Test
+	void currentVersions_postgresKeepsNativeLookupWithoutPartitionIds() {
+		myPartitionSettings.setDatabasePartitionMode(true);
+		when(myDialectSvc.getDriverType()).thenReturn(Optional.of(DriverTypeEnum.POSTGRES_9_4));
+		ReflectionTestUtils.setField(mySearchBuilder, "myDialectSvc", myDialectSvc);
+		List<JpaPid> pids = List.of(JpaPid.fromId(10L, 4), JpaPid.fromId(11L));
+
+		ReflectionTestUtils.invokeMethod(mySearchBuilder, "loadCurrentResourceVersions", pids);
+
+		verify(myResourceHistoryTableDao).findCurrentVersionsByResourcePidsAndFetchResourceTable(pids);
+	}
+
+	@Test
+	void currentVersions_unrecognizedDialectKeepsTupleLookup() {
+		myPartitionSettings.setDatabasePartitionMode(true);
+		ReflectionTestUtils.setField(mySearchBuilder, "myDialectSvc", myDialectSvc);
+		List<JpaPid> pids = List.of(JpaPid.fromId(10L, 4), JpaPid.fromId(11L, 5));
+
+		ReflectionTestUtils.invokeMethod(mySearchBuilder, "loadCurrentResourceVersions", pids);
+
+		verify(myResourceHistoryTableDao).findCurrentVersionsByResourcePidsAndFetchResourceTable(pids);
 	}
 
 	@Test

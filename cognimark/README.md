@@ -62,10 +62,18 @@ The model artifact remains `8.12.1-cognimark.1`. The
 uses `8.12.1-cognimark.3`; Batch2 uses `8.12.1-cognimark.4`. The custom
 storage and search-parameter artifacts use `8.12.1-cognimark.6`; Batch2 jobs use
 `8.12.1-cognimark.7` and depend on the `.4` Batch2 runtime.
-`hapi-fhir-jpaserver-base` uses `8.12.1-cognimark.13`; other upstream
+`hapi-fhir-jpaserver-base` uses `8.12.1-cognimark.14`; other upstream
 dependencies remain 8.12.1.
 Do not publish modified binaries using the unmodified upstream coordinates.
 Core's HAPI service explicitly selects each qualified custom artifact with dependency management.
+
+The `.14` JPA server library groups current resource loads by partition on
+PostgreSQL in database partition mode. Each partition keeps its exact resource
+IDs and the current-version join. This avoids planning a large row-value
+`IN` list as a tree of individual comparisons. A batch with an unqualified
+resource PID retains the native tuple lookup. Other dialects keep their
+existing behavior. The change is limited to loading already selected search
+results and needs no schema change or reindex.
 
 The `.12` JPA server library distinguishes deleted reference targets from absent
 identities during transaction prefetch. Automatic placeholder upserts can reuse
